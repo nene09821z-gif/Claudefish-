@@ -1,2 +1,101 @@
-cd ~/claudefish/Co_Vua_ClaudeFish_package
-bash build-wasm.sh
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+# Push liên tiếp thì huỷ lượt build cũ, chỉ build lượt mới nhất.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Nếu repo chỉ có file .zip (chưa có pubspec.yaml ở gốc) thì tự giải nén.
+      # Không chép thư mục .github trong zip để tránh sinh thêm workflow trùng.
+      - name: Giải nén zip nếu cần
+        run: |
+          if [ ! -f pubspec.yaml ]; then
+            ZIP=$(find . -maxdepth 3 -iname '*.zip' -not -path './.git/*' | sort | head -n 1)
+            if [ -z "$ZIP" ]; then
+              echo "::error::Không thấy pubspec.yaml và cũng không có file .zip trong repo"
+              exit 1
+            fi
+            echo "Giải nén: $ZIP"
+            rm -rf _unzipped
+            unzip -oq "$ZIP" -d _unzipped
+            PUB=$(find _unzipped -name pubspec.yaml -not -path '*/__MACOSX/*' | sort | head -n 1)
+            if [ -z "$PUB" ]; then
+              echo "::error::Trong file zip không có pubspec.yaml"
+              exit 1
+            fi
+            SRC="$(pwd)/$(dirname "$PUB")"
+            (cd "$SRC" && tar cf - --exclude=./.github .) | tar xf -
+            rm -rf _unzipped
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # Project chỉ chứa lib/ + pubspec; android/ được sinh tự động nếu chưa có.
+      - name: Tạo khung Android
+        run: |
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org com.vila --project-name royal_chess .
+          fi
+
+      - name: Đặt tên ứng dụng
+        run: sed -i 's/android:label="[^"]*"/android:label="Royal Chess"/' android/app/src/main/AndroidManifest.xml
+
+      - name: Cài thư viện
+        run: flutter pub get
+
+      # Các bước kiểm tra dưới đây KHÔNG chặn build: lỗi sẽ hiện dấu X ở bước đó
+      # nhưng APK vẫn được build. Muốn chặn build khi lỗi thì xoá dòng continue-on-error.
+      - name: Kiểm tra luật cờ (perft)
+        continue-on-error: true
+        run: dart run tool/check_core.dart
+
+      - name: Kiểm tra premove
+        continue-on-error: true
+        run: dart run tool/check_premove.dart
+
+      - name: Kiểm tra dữ liệu câu đố
+        continue-on-error: true
+        run: dart run tool/verify_puzzles.dart
+
+      - name: Phân tích code
+        continue-on-error: true
+        run: flutter analyze --no-fatal-infos
+
+      - name: Unit test
+        continue-on-error: true
+        run: flutter test
+
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Đổi tên APK
+        run: cp build/app/outputs/flutter-apk/app-release.apk royal-chess.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: royal-chess-apk
+          path: royal-chess.apk
+          retention-days: 30
