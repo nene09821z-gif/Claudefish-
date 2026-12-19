@@ -141,6 +141,21 @@ jobs:
         continue-on-error: true
         run: flutter test
 
+      # Lint của AGP (lintVitalAnalyzeRelease) bị sập trên JDK 17 khi quét plugin image_picker_android:
+      #   NoSuchMethodError java.util.List.removeLast()  (hàm này chỉ có từ JDK 21).
+      # Đây là lỗi của công cụ lint, không phải lỗi mã. Tắt mọi tác vụ lint* ở máy CI (init script của Gradle,
+      # không đụng vào android/ của project). Kiểm tra mã vẫn còn ở bước "Phân tích code" (flutter analyze).
+      - name: Tắt lint của Gradle (lỗi JDK 17)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/no-lint.gradle <<'EOF2'
+          allprojects {
+              tasks.configureEach { t ->
+                  if (t.name.startsWith('lint')) { t.enabled = false }
+              }
+          }
+          EOF2
+
       - name: Build APK
         run: flutter build apk --release
 
