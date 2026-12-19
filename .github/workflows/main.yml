@@ -17,6 +17,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # SHA-1 CỐ ĐỊNH của khóa ký (đã khai ở Google Cloud, client Android com.vila.royal_chess).
+      # Build báo lỗi nếu keystore hoặc APK cho ra SHA-1 khác giá trị này.
+      EXPECTED_SHA1: 'ED:9D:6A:7A:59:26:AC:AE:21:38:38:53:95:5A:1E:4A:21:6E:97:82'
     steps:
       - uses: actions/checkout@v4
 
@@ -63,6 +67,50 @@ jobs:
       - name: Đặt tên ứng dụng
         run: sed -i 's/android:label="[^"]*"/android:label="Royal Chess"/' android/app/src/main/AndroidManifest.xml
 
+      # Ký bằng keystore CỐ ĐỊNH để SHA-1 không đổi giữa các lần build (Google Login cần package + SHA-1 khớp).
+      # Thứ tự ưu tiên: Secret VILA_KEYSTORE_B64 > file vila.keystore trong repo > signing/royal.keystore có sẵn trong project.
+      # tool/setup_android.py: đặt minSdk 24, quyền INTERNET, trỏ signingConfig tới keystore này.
+      - name: Cấu hình khóa ký cố định
+        env:
+          KS_B64: ${{ secrets.VILA_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > signing/royal.keystore
+            echo "Dùng keystore từ Secret VILA_KEYSTORE_B64"
+          else
+            KS=$(find . -maxdepth 3 -name 'vila.keystore' -not -path './.git/*' -not -path './android/*' | head -n 1 || true)
+            if [ -n "$KS" ]; then
+              cp "$KS" signing/royal.keystore
+              echo "Dùng keystore trong repo: $KS"
+            fi
+          fi
+          if [ ! -s signing/royal.keystore ]; then
+            echo "::error title=Thiếu keystore::Không có signing/royal.keystore, vila.keystore hay Secret VILA_KEYSTORE_B64. Build sẽ ký bằng khóa debug ngẫu nhiên và SHA-1 đổi mỗi lần."
+            exit 1
+          fi
+          python3 tool/setup_android.py
+
+      # Kiểm tra sớm (vài giây) để khỏi chờ build rồi mới biết sai khóa.
+      - name: Kiểm tra SHA-1 của keystore trước khi build
+        env:
+          KS_PASS: ${{ secrets.VILA_KEYSTORE_PASS || 'vila123' }}
+        run: |
+          GOT=$(keytool -list -v -keystore signing/royal.keystore -storepass "$KS_PASS" 2>/dev/null \
+                | grep -m1 'SHA1:' | awk '{print $NF}' | tr a-f A-F || true)
+          if [ -z "$GOT" ]; then
+            echo "::warning title=Keystore::Không đọc được SHA-1 từ keystore (sai mật khẩu?). Bước kiểm tra APK sau build vẫn sẽ chặn nếu SHA-1 sai."
+            exit 0
+          fi
+          echo "Keystore SHA-1:  $GOT"
+          echo "Mong muốn:       $EXPECTED_SHA1"
+          if [ "$GOT" != "$EXPECTED_SHA1" ]; then
+            echo "::error title=Sai keystore::SHA-1 của keystore ($GOT) khác SHA-1 cố định ($EXPECTED_SHA1)."
+            exit 1
+          fi
+          echo "Keystore đúng SHA-1 cố định"
+
       - name: Cài thư viện
         run: flutter pub get
 
@@ -90,6 +138,27 @@ jobs:
 
       - name: Build APK
         run: flutter build apk --release
+
+      # Chốt chặn: APK phải ký đúng SHA-1 cố định. Sai thì job đỏ và KHÔNG upload APK.
+      - name: Bắt buộc SHA-1 cố định của APK
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          AS=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          RAW=$("$AS" verify --print-certs "$APK" | grep -i "SHA-1 digest" | head -1 | awk '{print $NF}')
+          GOT=$(echo "$RAW" | sed 's/../&:/g; s/:$//' | tr a-f A-F)
+          {
+            echo "## Chữ ký APK"
+            echo "SHA-1 (dán vào Google Cloud, client Android, package com.vila.royal_chess):"
+            echo '```'
+            echo "$GOT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "SHA-1 APK: $GOT"
+          if [ "$GOT" != "$EXPECTED_SHA1" ]; then
+            echo "::error title=Sai SHA-1::APK ký ra $GOT, khác SHA-1 cố định $EXPECTED_SHA1. Kiểm tra android/app/build.gradle* có trỏ signingConfig tới royal.keystore không."
+            exit 1
+          fi
+          echo "APK đúng SHA-1 cố định"
 
       - name: Đổi tên APK
         run: cp build/app/outputs/flutter-apk/app-release.apk royal-chess.apk
