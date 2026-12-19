@@ -114,6 +114,11 @@ jobs:
       - name: Cài thư viện
         run: flutter pub get
 
+      # Gói stockfish 1.8.1 còn gọi jcenter() (Gradle mới đã xóa) nên build đỏ ở bước Build APK.
+      # Vá bản sao trong pub-cache: jcenter() -> mavenCentral(), bổ sung namespace nếu thiếu.
+      - name: Vá build.gradle của plugin cũ (jcenter)
+        run: python3 tool/fix_plugin_gradle.py
+
       # Các bước kiểm tra dưới đây KHÔNG chặn build: lỗi sẽ hiện dấu X ở bước đó
       # nhưng APK vẫn được build. Muốn chặn build khi lỗi thì xoá dòng continue-on-error.
       - name: Kiểm tra luật cờ (perft)
