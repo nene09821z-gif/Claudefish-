@@ -47,6 +47,13 @@ jobs:
             rm -rf _unzipped
           fi
 
+      # Tải 20.000 câu đố Lichess (CC0). Lỗi mạng thì vẫn build, chỉ thiếu kho câu đố.
+      - name: Tải câu đố Lichess
+        continue-on-error: true
+        run: |
+          pip install chess
+          curl -sSfL https://database.lichess.org/lichess_db_puzzle.csv.zst | zstd -dc | python3 tool/fetch_puzzles.py
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
